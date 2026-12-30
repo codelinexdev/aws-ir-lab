@@ -1,0 +1,22 @@
+# Local environment. Generated from .env.example, never committed.
+.env
+.env.local
+*.log
+
+# Node
+node_modules/
+dist/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Evidence artefacts are generated per run
+evidence/*
+!evidence/.gitkeep
+
+# Editor / OS
+.DS_Store
+.vscode/
+.idea/

@@ -1,0 +1,104 @@
+name: aws-ir-lab
+
+# Two networks, for a reason verified in docs/capabilities.md section 6:
+#   lab  - internal, no internet egress. Emulator and lab targets live here.
+#   edge - bridge, used only for published ports and the proxy.
+# A container attached only to an internal network cannot publish ports,
+# so the proxy bridges the two.
+
+networks:
+  lab:
+    driver: bridge
+    internal: true
+  edge:
+    driver: bridge
+
+volumes:
+  localstack-data:
+  lab-data:
+
+services:
+  localstack:
+    image: ${LOCALSTACK_IMAGE:-localstack/localstack:4.9.2}
+    container_name: ir-localstack
+    environment:
+      SERVICES: iam,s3,sts
+      DEBUG: "0"
+      PERSISTENCE: "1"
+      # Verified inactive in community edition. Kept at 0 so the lab neve
+      # pretends enforcement works. See docs/capabilities.md section 3.
+      ENFORCE_IAM: "0"
+    volumes:
+      - localstack-data:/var/lib/localstack
+    networks:
+      - lab
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:4566/_localstack/health || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+      start_period: 10s
+    restart: unless-stopped
+
+  proxy:
+    image: alpine/socat:latest
+    container_name: ir-proxy
+    command: TCP-LISTEN:4566,fork,reuseaddr TCP:localstack:4566
+    ports:
+      - "127.0.0.1:4566:4566"
+    networks:
+      - edge
+      - lab
+    depends_on:
+      localstack:
+        condition: service_healthy
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ./backend
+    container_name: ir-backend
+    environment:
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-test}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-test}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+      AWS_ENDPOINT_URL: ${AWS_ENDPOINT_URL:-http://localstack:4566}
+      # Hard stop against ever loading a real profile from a mounted home dir.
+      AWS_CONFIG_FILE: /dev/null
+      AWS_SHARED_CREDENTIALS_FILE: /dev/null
+      LAB_NETWORK: lab
+      LAB_DATA_DIR: /var/lib/ir-lab
+      LAB_EVIDENCE_DIR: /var/lib/ir-lab/evidence
+    volumes:
+      # Mission progress and evidence. Survives restart, wiped by `down -v`.
+      - lab-data:/var/lib/ir-lab
+      # Read-only for now. The orchestrator gets write access in M4, when it
+      # needs to create and exec into lab containers.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    ports:
+      - "127.0.0.1:8000:8000"
+    networks:
+      - edge
+      - lab
+    depends_on:
+      localstack:
+        condition: service_healthy
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+    container_name: ir-frontend
+    environment:
+      VITE_API_BASE: /api
+    volumes:
+      # Live source mount; node_modules stays from the image.
+      - ./frontend/src:/app/src
+      - ./frontend/index.html:/app/index.html
+    ports:
+      - "127.0.0.1:5173:5173"
+    networks:
+      - edge
+    depends_on:
+      - backend
+    restart: unless-stopped
